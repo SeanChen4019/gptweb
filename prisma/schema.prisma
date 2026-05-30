@@ -1,0 +1,78 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model Conversation {
+  id                    String    @id @default(cuid())
+  projectId             String?
+  title                 String
+  contextCache          String    @default("")
+  contextCacheMessageId String?
+  contextCacheUpdatedAt DateTime?
+  pinned                Boolean   @default(false)
+  archived              Boolean   @default(false)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  project               Project?  @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  messages              Message[]
+
+  @@index([projectId, updatedAt])
+}
+
+model Project {
+  id                    String         @id @default(cuid())
+  name                  String
+  context               String         @default("")
+  contextCache          String         @default("")
+  contextCacheUpdatedAt DateTime?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+  conversations         Conversation[]
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  role           String
+  content        String
+  attachments    String       @default("[]")
+  status         String       @default("completed")
+  model          String?
+  responseId     String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+}
+
+model Setting {
+  key       String   @id
+  value     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model LocalFile {
+  id        String   @id @default(cuid())
+  name      String
+  size      Int      @default(0)
+  mimeType  String   @default("")
+  kind      String
+  source    String
+  url       String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([createdAt])
+}
