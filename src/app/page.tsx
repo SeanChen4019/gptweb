@@ -224,6 +224,40 @@ function parseSseChunk(buffer: string) {
   return { events, rest };
 }
 
+type JsonObject = Record<string, unknown>;
+
+function parseJsonText(text: string): JsonObject | null {
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" ? (parsed as JsonObject) : null;
+  } catch {
+    return null;
+  }
+}
+
+function getJsonString(object: JsonObject | null, key: string) {
+  const value = object?.[key];
+  return typeof value === "string" ? value : "";
+}
+
+function getJsonObject(object: JsonObject, key: string): JsonObject | null {
+  const value = object[key];
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as JsonObject)
+    : null;
+}
+
+function summarizeNonJsonResponse(text: string) {
+  const stripped = text
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return (stripped || text).slice(0, 500);
+}
+
 function normalizeMathDelimiters(content: string) {
   return content
     .replace(/\\\[/g, "$$")
@@ -760,6 +794,34 @@ export default function Home() {
     );
   }
 
+  async function deleteProject() {
+    if (!activeProject) {
+      return;
+    }
+    if (!window.confirm(`确定要删除项目「${activeProject.name}」吗？\n\n项目内的对话不会被删除，但会解除关联。`)) {
+      return;
+    }
+
+    const response = await fetch(`/api/projects/${activeProject.id}`, {
+      method: "DELETE",
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      setError((data as { error?: string }).error || "删除项目失败，请重试。");
+      return;
+    }
+
+    setProjects((current) =>
+      current.filter((project) => project.id !== activeProject.id),
+    );
+    setActiveProjectId(null);
+    setActiveId(null);
+    setMessages([]);
+    setPendingAttachments([]);
+    shouldStickToBottomRef.current = true;
+    await refreshConversations(null);
+  }
+
   async function saveProjectContext(context: string) {
     if (!activeProjectId) {
       return;
@@ -1159,13 +1221,15 @@ export default function Home() {
     }
   }
 
-  async function generateImage() {
+  async function generateImage(attachmentOverride?: Attachment[]) {
     const prompt = input.trim();
-    if (!prompt || sending) {
+    const attachmentsForSend = attachmentOverride ?? pendingAttachments;
+    if ((!prompt && attachmentsForSend.length === 0) || sending) {
       return;
     }
 
     setInput("");
+    setPendingAttachments([]);
     setError("");
     setSending(true);
     shouldStickToBottomRef.current = true;
@@ -1178,7 +1242,8 @@ export default function Home() {
         id: userTempId,
         conversationId: activeId || "pending",
         role: "user",
-        content: `生成图片：${prompt}`,
+        content: prompt || "根据上传的参考材料生成图片",
+        attachments: attachmentsForSend,
         status: "completed",
         createdAt: new Date().toISOString(),
       },
@@ -1204,29 +1269,44 @@ export default function Home() {
           conversationId: activeId,
           projectId: activeProjectId,
           prompt,
+          attachments: attachmentsForSend,
           model: settings.imageModel,
           size: settings.imageSize,
           quality: settings.imageQuality,
         }),
         signal: abortController.signal,
       });
-      const data = await response.json();
+      const responseText = await response.text();
+      const data = parseJsonText(responseText);
 
       if (!response.ok) {
-        throw new Error(data.error || "图片生成失败");
+        throw new Error(
+          getJsonString(data, "error") ||
+            `图片生成接口返回异常：${summarizeNonJsonResponse(responseText)}`,
+        );
       }
 
-      if (data.conversation?.id) {
-        setActiveId(data.conversation.id);
+      if (!data) {
+        throw new Error(
+          `图片生成接口返回了非 JSON 内容：${summarizeNonJsonResponse(responseText)}`,
+        );
+      }
+
+      const conversation = getJsonObject(data, "conversation") as Conversation | null;
+      const userMessage = getJsonObject(data, "userMessage") as Message | null;
+      const assistantMessage = getJsonObject(data, "assistantMessage") as Message | null;
+
+      if (conversation?.id) {
+        setActiveId(conversation.id);
       }
 
       setMessages((current) =>
         current.map((message) => {
           if (message.id === userTempId) {
-            return data.userMessage as Message;
+            return userMessage || message;
           }
           if (message.id === assistantTempId) {
-            return data.assistantMessage as Message;
+            return assistantMessage || message;
           }
           return message;
         }),
@@ -1387,10 +1467,21 @@ export default function Home() {
             ))}
           </select>
           {activeProject && (
-            <button className="project-edit" onClick={renameProject} type="button">
-              <Pencil size={14} />
-              {activeProject.name}
-            </button>
+            <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+              <button className="project-edit" onClick={renameProject} type="button" style={{ flex: 1 }}>
+                <Pencil size={14} />
+                {activeProject.name}
+              </button>
+              <button
+                className="icon-button small"
+                onClick={deleteProject}
+                title="删除项目"
+                type="button"
+                style={{ color: "var(--danger)" }}
+              >
+                <Trash2 size={15} />
+              </button>
+            </div>
           )}
         </div>
 
@@ -1617,7 +1708,7 @@ export default function Home() {
                 type="file"
               />
               <button
-                disabled={uploadingFiles || sending || composerMode !== "chat"}
+                disabled={uploadingFiles || sending || composerMode === "search"}
                 onClick={() => fileInputRef.current?.click()}
                 type="button"
               >
@@ -1626,7 +1717,7 @@ export default function Home() {
               </button>
               <button
                 className={recentFilesOpen ? "active" : ""}
-                disabled={sending || composerMode !== "chat"}
+                disabled={sending || composerMode === "search"}
                 onClick={toggleRecentFiles}
                 type="button"
               >
@@ -1680,7 +1771,7 @@ export default function Home() {
                 </select>
               </div>
             )}
-            {composerMode === "chat" && (
+            {composerMode !== "search" && (
               <div className="composer-attachments">
                 <AttachmentList
                   attachments={pendingAttachments}
@@ -1722,7 +1813,7 @@ export default function Home() {
             />
             <div className="composer-actions">
               <div className="composer-actions-left">
-                {pendingAttachments.length > 0 && composerMode === "chat" && (
+                {pendingAttachments.length > 0 && composerMode !== "search" && (
                   <span className="attachment-count">
                     已选择 {pendingAttachments.length} 个文件
                   </span>

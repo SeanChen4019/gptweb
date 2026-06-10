@@ -51,6 +51,25 @@ export async function PATCH(request: NextRequest, { params }: Params) {
 
 export async function DELETE(_request: NextRequest, { params }: Params) {
   const { id } = await params;
+
+  const project = await prisma.project.findUnique({ where: { id } });
+  if (!project) {
+    return NextResponse.json({ error: "Project not found" }, { status: 404 });
+  }
+
+  // SQLite does not enforce foreign key constraints by default, so we must
+  // manually unlink conversations and clear their context caches (which were
+  // built with project context that is now stale).
+  await prisma.conversation.updateMany({
+    where: { projectId: id },
+    data: {
+      projectId: null,
+      contextCache: "",
+      contextCacheMessageId: null,
+      contextCacheUpdatedAt: null,
+    },
+  });
+
   await prisma.project.delete({ where: { id } });
 
   return NextResponse.json({ ok: true });
